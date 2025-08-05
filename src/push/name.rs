@@ -4,6 +4,8 @@ use crate::push::random::CodeGenerator;
 use crate::push::state::PushState;
 use crate::push::state::*;
 use std::collections::HashMap;
+use num_bigint::BigInt;
+use num_traits::ToPrimitive;
 
 /// For creating bindings between symbolic identifiers and values of various types; that is,
 /// for implementing (global) variables and defined instructions. Bindings are created with
@@ -14,8 +16,13 @@ use std::collections::HashMap;
 /// name that already has a definition onto the NAME stack.
 pub fn load_name_instructions(map: &mut HashMap<String, Instruction>) {
     map.insert(String::from("NAME.="), Instruction::new(name_equal));
+    map.insert(String::from("NAME.BOUND"), Instruction::new(name_bound));
     map.insert(String::from("NAME.CAT"), Instruction::new(name_cat));
     map.insert(String::from("NAME.DUP"), Instruction::new(name_dup));
+    map.insert(String::from("NAME.OVER"), Instruction::new(name_over));
+    map.insert(String::from("NAME.DROP"), Instruction::new(name_drop));
+    map.insert(String::from("NAME.NIP"), Instruction::new(name_nip));
+    map.insert(String::from("NAME.TUCK"), Instruction::new(name_tuck));
     map.insert(String::from("NAME.FLUSH"), Instruction::new(name_flush));
     map.insert(String::from("NAME.ID"), Instruction::new(name_id));
     map.insert(String::from("NAME.POP"), Instruction::new(name_pop));
@@ -33,6 +40,7 @@ pub fn load_name_instructions(map: &mut HashMap<String, Instruction>) {
         Instruction::new(name_stack_depth),
     );
     map.insert(String::from("NAME.SWAP"), Instruction::new(name_swap));
+    map.insert(String::from("NAME.UNBIND"), Instruction::new(name_unbind));
     map.insert(String::from("NAME.YANK"), Instruction::new(name_yank));
     map.insert(
         String::from("NAME.YANKDUP"),
@@ -42,7 +50,7 @@ pub fn load_name_instructions(map: &mut HashMap<String, Instruction>) {
 
 /// NAME.ID: Pushes the ID of the NAME stack to the INTEGER stack.
 pub fn name_id(push_state: &mut PushState, _instruction_set: &InstructionCache) {
-    push_state.int_stack.push(NAME_STACK_ID);
+    push_state.int_stack.push(BigInt::from(NAME_STACK_ID));
 }
 
 /// NAME.CAT: Pushes the concatenation of the two topmost items where top item
@@ -63,11 +71,49 @@ fn name_equal(push_state: &mut PushState, _instruction_cache: &InstructionCache)
     }
 }
 
+/// NAME.BOUND: Pushes TRUE if the top NAME has a binding, or FALSE otherwise.
+fn name_bound(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
+    if let Some(name) = push_state.name_stack.pop() {
+        push_state.bool_stack.push(push_state.name_bindings.contains_key(&name));
+    }
+}
+
 /// NAME.DUP: Duplicates the top item on the NAME stack. Does not pop its argument (which, if it
 /// did, would negate the effect of the duplication!).
 pub fn name_dup(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
     if let Some(nval) = push_state.name_stack.copy(0) {
         push_state.name_stack.push(nval);
+    }
+}
+
+/// NAME.OVER: Copies the second item and pushes it on top of the stack.
+pub fn name_over(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
+    if let Some(nvals) = push_state.name_stack.copy_vec(2) {
+        push_state.name_stack.push(nvals[0].clone());
+    }
+}
+
+/// NAME.DROP: Removes the top item from the stack.
+pub fn name_drop(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
+    push_state.name_stack.pop();
+}
+
+/// NAME.NIP: Removes the second item from the stack.
+pub fn name_nip(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
+    if let Some(top) = push_state.name_stack.pop() {
+        push_state.name_stack.pop();
+        push_state.name_stack.push(top);
+    }
+}
+
+/// NAME.TUCK: Copies the top item and inserts it before the second item.
+pub fn name_tuck(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
+    if let Some(mut nvals) = push_state.name_stack.pop_vec(2) {
+        let top = nvals.pop().unwrap();
+        let second = nvals.pop().unwrap();
+        push_state.name_stack.push(top.clone());
+        push_state.name_stack.push(second);
+        push_state.name_stack.push(top);
     }
 }
 
@@ -117,10 +163,10 @@ pub fn name_send(push_state: &mut PushState, _instruction_cache: &InstructionCac
 pub fn name_shove(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
     if let Some(shove_index) = push_state.int_stack.pop() {
         let corr_index = i32::max(
-            i32::min((push_state.name_stack.size() as i32) - 1, shove_index),
+            i32::min((push_state.name_stack.size() as i32) - 1, shove_index.to_i32().unwrap_or(0)),
             0,
         ) as usize;
-        push_state.name_stack.shove(corr_index as usize);
+        push_state.name_stack.shove(corr_index.to_usize().unwrap_or(0));
     }
 }
 
@@ -128,7 +174,7 @@ pub fn name_shove(push_state: &mut PushState, _instruction_cache: &InstructionCa
 pub fn name_stack_depth(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
     push_state
         .int_stack
-        .push(push_state.name_stack.size() as i32);
+        .push(BigInt::from(push_state.name_stack.size() as i32));
 }
 
 /// NAME.SWAP: Swaps the top two NAMEs.
@@ -136,15 +182,22 @@ pub fn name_swap(push_state: &mut PushState, _instruction_cache: &InstructionCac
     push_state.name_stack.shove(1);
 }
 
+/// NAME.UNBIND: Removes the binding for the top NAME if it exists.
+pub fn name_unbind(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
+    if let Some(name) = push_state.name_stack.pop() {
+        push_state.name_bindings.remove(&name);
+    }
+}
+
 /// NAME.YANK: Removes an indexed item from "deep" in the stack and pushes it on top of the stack.
 /// The index is taken from the INTEGER stack.
 pub fn name_yank(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
     if let Some(index) = push_state.int_stack.pop() {
         let corr_index = i32::max(
-            i32::min((push_state.name_stack.size() as i32) - 1, index),
+            i32::min((push_state.name_stack.size() as i32) - 1, index.to_i32().unwrap_or(0)),
             0,
         ) as usize;
-        push_state.name_stack.yank(corr_index as usize);
+        push_state.name_stack.yank(corr_index.to_usize().unwrap_or(0));
     }
 }
 
@@ -153,7 +206,7 @@ pub fn name_yank(push_state: &mut PushState, _instruction_cache: &InstructionCac
 pub fn name_yank_dup(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
     if let Some(index) = push_state.int_stack.pop() {
         let corr_index = i32::max(
-            i32::min((push_state.name_stack.size() as i32) - 1, index),
+            i32::min((push_state.name_stack.size() as i32) - 1, index.to_i32().unwrap_or(0)),
             0,
         ) as usize;
         if let Some(deep_item) = push_state.name_stack.copy(corr_index) {
@@ -188,6 +241,21 @@ mod tests {
         name_equal(&mut test_state, &icache());
         assert_eq!(test_state.bool_stack.pop().unwrap(), true);
     }
+    
+    #[test]
+    fn name_bound_checks_if_name_is_bound() {
+        let mut test_state = PushState::new();
+        // Test with unbound name
+        test_state.name_stack.push(String::from("UNBOUND"));
+        name_bound(&mut test_state, &icache());
+        assert_eq!(test_state.bool_stack.pop().unwrap(), false);
+        
+        // Test with bound name
+        test_state.name_bindings.insert(String::from("BOUND"), Item::int(BigInt::from(42)));
+        test_state.name_stack.push(String::from("BOUND"));
+        name_bound(&mut test_state, &icache());
+        assert_eq!(test_state.bool_stack.pop().unwrap(), true);
+    }
 
     #[test]
     fn name_dup_copies_top_element() {
@@ -216,7 +284,7 @@ mod tests {
         let mut test_state = PushState::new();
         test_state
             .name_bindings
-            .insert(CodeGenerator::new_random_name(), Item::int(1));
+            .insert(CodeGenerator::new_random_name(), Item::int(BigInt::from(1)));
         name_rand_bound(&mut test_state, &icache());
         assert_eq!(test_state.name_stack.size(), 1);
     }
@@ -249,7 +317,7 @@ mod tests {
             test_state.name_stack.to_string(),
             "Test1 Test2 Test3 Test4"
         );
-        test_state.int_stack.push(2);
+        test_state.int_stack.push(BigInt::from(2));
         name_shove(&mut test_state, &icache());
         assert_eq!(
             test_state.name_stack.to_string(),
@@ -277,6 +345,23 @@ mod tests {
         name_swap(&mut test_state, &icache());
         assert_eq!(test_state.name_stack.to_string(), "Test2 Test1");
     }
+    
+    #[test]
+    fn name_unbind_removes_binding() {
+        let mut test_state = PushState::new();
+        // Create a binding
+        test_state.name_bindings.insert(String::from("MYVAR"), Item::int(BigInt::from(123)));
+        assert!(test_state.name_bindings.contains_key("MYVAR"));
+        
+        // Unbind it
+        test_state.name_stack.push(String::from("MYVAR"));
+        name_unbind(&mut test_state, &icache());
+        assert!(!test_state.name_bindings.contains_key("MYVAR"));
+        
+        // Unbinding non-existent name should be a no-op
+        test_state.name_stack.push(String::from("NONEXISTENT"));
+        name_unbind(&mut test_state, &icache());
+    }
 
     #[test]
     fn name_yank_brings_item_to_top() {
@@ -290,7 +375,7 @@ mod tests {
             test_state.name_stack.to_string(),
             "Test1 Test2 Test3 Test4 Test5"
         );
-        test_state.int_stack.push(3);
+        test_state.int_stack.push(BigInt::from(3));
         name_yank(&mut test_state, &icache());
         assert_eq!(
             test_state.name_stack.to_string(),
@@ -310,11 +395,115 @@ mod tests {
             test_state.name_stack.to_string(),
             "Test1 Test2 Test3 Test4 Test5"
         );
-        test_state.int_stack.push(3);
+        test_state.int_stack.push(BigInt::from(3));
         name_yank_dup(&mut test_state, &icache());
         assert_eq!(
             test_state.name_stack.to_string(),
             "Test4 Test1 Test2 Test3 Test4 Test5"
         );
+    }
+    
+    #[test]
+    fn name_pop_removes_top_element() {
+        let mut test_state = PushState::new();
+        test_state.name_stack.push(String::from("BOTTOM"));
+        test_state.name_stack.push(String::from("TOP"));
+        assert_eq!(test_state.name_stack.to_string(), "TOP BOTTOM");
+        
+        name_pop(&mut test_state, &icache());
+        assert_eq!(test_state.name_stack.to_string(), "BOTTOM");
+        
+        name_pop(&mut test_state, &icache());
+        assert_eq!(test_state.name_stack.to_string(), "");
+        
+        // Pop on empty stack should not crash
+        name_pop(&mut test_state, &icache());
+        assert_eq!(test_state.name_stack.to_string(), "");
+    }
+    
+    #[test]
+    fn name_quote_sets_quote_flag() {
+        let mut test_state = PushState::new();
+        assert_eq!(test_state.quote_name, false);
+        
+        name_quote(&mut test_state, &icache());
+        assert_eq!(test_state.quote_name, true);
+    }
+    
+    #[test]
+    fn name_send_sets_send_flag() {
+        let mut test_state = PushState::new();
+        assert_eq!(test_state.send_name, false);
+        
+        name_send(&mut test_state, &icache());
+        assert_eq!(test_state.send_name, true);
+    }
+    
+    #[test]
+    fn name_over_copies_second_item() {
+        let mut test_state = PushState::new();
+        test_state.name_stack.push("first".to_string());
+        test_state.name_stack.push("second".to_string());
+        test_state.name_stack.push("third".to_string());
+        assert_eq!(test_state.name_stack.to_string(), "third second first");
+        
+        name_over(&mut test_state, &icache());
+        assert_eq!(test_state.name_stack.to_string(), "second third second first");
+        
+        // Test with only one element
+        let mut test_state = PushState::new();
+        test_state.name_stack.push("only".to_string());
+        name_over(&mut test_state, &icache());
+        assert_eq!(test_state.name_stack.to_string(), "only");
+    }
+    
+    #[test]
+    fn name_drop_removes_top() {
+        let mut test_state = PushState::new();
+        test_state.name_stack.push("first".to_string());
+        test_state.name_stack.push("second".to_string());
+        test_state.name_stack.push("third".to_string());
+        
+        name_drop(&mut test_state, &icache());
+        assert_eq!(test_state.name_stack.to_string(), "second first");
+        
+        // Test with empty stack
+        let mut test_state = PushState::new();
+        name_drop(&mut test_state, &icache());
+        assert_eq!(test_state.name_stack.to_string(), "");
+    }
+    
+    #[test]
+    fn name_nip_removes_second() {
+        let mut test_state = PushState::new();
+        test_state.name_stack.push("first".to_string());
+        test_state.name_stack.push("second".to_string());
+        test_state.name_stack.push("third".to_string());
+        
+        name_nip(&mut test_state, &icache());
+        assert_eq!(test_state.name_stack.to_string(), "third first");
+        
+        // Test with only one element
+        let mut test_state = PushState::new();
+        test_state.name_stack.push("only".to_string());
+        name_nip(&mut test_state, &icache());
+        assert_eq!(test_state.name_stack.to_string(), "only");
+    }
+    
+    #[test]
+    fn name_tuck_inserts_copy() {
+        let mut test_state = PushState::new();
+        test_state.name_stack.push("first".to_string());
+        test_state.name_stack.push("second".to_string());
+        test_state.name_stack.push("third".to_string());
+        
+        name_tuck(&mut test_state, &icache());
+        assert_eq!(test_state.name_stack.to_string(), "third second third first");
+        
+        // Test with only one element
+        let mut test_state = PushState::new();
+        test_state.name_stack.push("only".to_string());
+        name_tuck(&mut test_state, &icache());
+        assert_eq!(test_state.name_stack.to_string(), "only");
     }
 }

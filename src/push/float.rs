@@ -5,6 +5,8 @@ use crate::push::random::CodeGenerator;
 use crate::push::state::PushState;
 use crate::push::state::*;
 use std::collections::HashMap;
+use num_bigint::BigInt;
+use num_traits::ToPrimitive;
 
 /// Floating-point numbers (that is, numbers with decimal points).
 pub fn load_float_instructions(map: &mut HashMap<String, Instruction>) {
@@ -20,6 +22,10 @@ pub fn load_float_instructions(map: &mut HashMap<String, Instruction>) {
     map.insert(String::from("FLOAT.DEFINE"), Instruction::new(float_define));
     map.insert(String::from("FLOAT.EXP"), Instruction::new(float_exp));
     map.insert(String::from("FLOAT.DUP"), Instruction::new(float_dup));
+    map.insert(String::from("FLOAT.OVER"), Instruction::new(float_over));
+    map.insert(String::from("FLOAT.DROP"), Instruction::new(float_drop));
+    map.insert(String::from("FLOAT.NIP"), Instruction::new(float_nip));
+    map.insert(String::from("FLOAT.TUCK"), Instruction::new(float_tuck));
     map.insert(String::from("FLOAT.FLUSH"), Instruction::new(float_flush));
     map.insert(
         String::from("FLOAT.FROMBOOLEAN"),
@@ -52,18 +58,30 @@ pub fn load_float_instructions(map: &mut HashMap<String, Instruction>) {
 
 /// FLOAT.ID: Pushes the ID of the FLOAT stack to the INTEGER stack.
 pub fn float_id(push_state: &mut PushState, _instruction_set: &InstructionCache) {
-    push_state.int_stack.push(FLOAT_STACK_ID);
+    push_state.int_stack.push(BigInt::from(FLOAT_STACK_ID));
 }
 
-/// INTEGER.ID: Pushes the ID of the INTEGER stack to the INTEGER stack.
 /// FLOAT.%: Pushes the second stack item modulo the top stack item. If the top item is zero this
-/// acts as a NOOP. The modulus is computed as the remainder of the quotient, where the quotient
-/// has first been truncated toward negative infinity.
+/// acts as a NOOP (leaving both items on stack). The modulus is computed to match Clojure's mod function,
+/// which returns a value with the same sign as the divisor.
 fn float_modulus(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
-    if let Some(fvals) = push_state.float_stack.pop_vec(2) {
-        if fvals[1] != 0f32 {
-            push_state.float_stack.push(fvals[0] % fvals[1]);
+    if push_state.float_stack.size() >= 2 {
+        let divisor = push_state.float_stack.get(0).unwrap();
+        if *divisor != 0f64 {
+            if let Some(fvals) = push_state.float_stack.pop_vec(2) {
+                // Match Clojure's mod behavior: result has same sign as divisor
+                let a = fvals[0];
+                let b = fvals[1];
+                let rem = a % b;
+                let result = if rem == 0.0 || (rem.signum() == b.signum()) {
+                    rem
+                } else {
+                    rem + b
+                };
+                push_state.float_stack.push(result);
+            }
         }
+        // If divisor is zero, do nothing (leave both items on stack)
     }
 }
 
@@ -90,12 +108,16 @@ fn float_subtract(push_state: &mut PushState, _instruction_cache: &InstructionCa
 }
 
 /// FLOAT./: Pushes the quotient of the top two items; that is, the second item divided by the top
-/// item. If the top item is zero this acts as a NOOP.
+/// item. If the top item is zero this acts as a NOOP (leaving both items on stack).
 fn float_divide(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
-    if let Some(fvals) = push_state.float_stack.pop_vec(2) {
-        if fvals[1] != 0f32 {
-            push_state.float_stack.push(fvals[0] / fvals[1]);
+    if push_state.float_stack.size() >= 2 {
+        let divisor = push_state.float_stack.get(0).unwrap();
+        if *divisor != 0f64 {
+            if let Some(fvals) = push_state.float_stack.pop_vec(2) {
+                push_state.float_stack.push(fvals[0] / fvals[1]);
+            }
         }
+        // If divisor is zero, do nothing (leave both items on stack)
     }
 }
 
@@ -153,6 +175,35 @@ pub fn float_dup(push_state: &mut PushState, _instruction_cache: &InstructionCac
     }
 }
 
+/// FLOAT.OVER: Copies the second item and pushes it on top of the stack.
+pub fn float_over(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
+    if let Some(fvals) = push_state.float_stack.copy_vec(2) {
+        push_state.float_stack.push(fvals[0]);
+    }
+}
+
+/// FLOAT.DROP: Removes the top item from the stack.
+pub fn float_drop(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
+    push_state.float_stack.pop();
+}
+
+/// FLOAT.NIP: Removes the second item from the stack.
+pub fn float_nip(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
+    if let Some(top) = push_state.float_stack.pop() {
+        push_state.float_stack.pop();
+        push_state.float_stack.push(top);
+    }
+}
+
+/// FLOAT.TUCK: Copies the top item and inserts it before the second item.
+pub fn float_tuck(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
+    if let Some(fvals) = push_state.float_stack.pop_vec(2) {
+        push_state.float_stack.push(fvals[1]);
+        push_state.float_stack.push(fvals[0]);
+        push_state.float_stack.push(fvals[1]);
+    }
+}
+
 /// FLOAT.FLUSH: Empties the FLOAT stack.
 pub fn float_flush(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
     push_state.float_stack.flush();
@@ -172,7 +223,7 @@ pub fn float_from_boolean(push_state: &mut PushState, _instruction_cache: &Instr
 /// FLOAT.FROMINTEGER: Pushes a floating point version of the top INTEGER.
 pub fn float_from_integer(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
     if let Some(ival) = push_state.int_stack.pop() {
-        push_state.float_stack.push(ival as f32);
+        push_state.float_stack.push(ival.to_f64().unwrap_or(0.0));
     }
 }
 
@@ -222,10 +273,10 @@ pub fn float_rot(push_state: &mut PushState, _instruction_cache: &InstructionCac
 pub fn float_shove(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
     if let Some(shove_index) = push_state.int_stack.pop() {
         let corr_index = i32::max(
-            i32::min((push_state.float_stack.size() as i32) - 1, shove_index),
+            i32::min((push_state.float_stack.size() as i32) - 1, shove_index.to_i32().unwrap_or(0)),
             0,
         ) as usize;
-        push_state.float_stack.shove(corr_index as usize);
+        push_state.float_stack.shove(corr_index);
     }
 }
 
@@ -240,7 +291,7 @@ fn float_sine(push_state: &mut PushState, _instruction_cache: &InstructionCache)
 pub fn float_stack_depth(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
     push_state
         .int_stack
-        .push(push_state.float_stack.size() as i32);
+        .push(BigInt::from(push_state.float_stack.size() as i32));
 }
 
 /// FLOAT.SWAP: Swaps the top two FLOATs.
@@ -260,10 +311,10 @@ pub fn float_tan(push_state: &mut PushState, _instruction_cache: &InstructionCac
 pub fn float_yank(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
     if let Some(index) = push_state.int_stack.pop() {
         let corr_index = i32::max(
-            i32::min((push_state.float_stack.size() as i32) - 1, index),
+            i32::min((push_state.float_stack.size() as i32) - 1, index.to_i32().unwrap_or(0)),
             0,
         ) as usize;
-        push_state.float_stack.yank(corr_index as usize);
+        push_state.float_stack.yank(corr_index);
     }
 }
 
@@ -272,10 +323,10 @@ pub fn float_yank(push_state: &mut PushState, _instruction_cache: &InstructionCa
 pub fn float_yank_dup(push_state: &mut PushState, _instruction_cache: &InstructionCache) {
     if let Some(index) = push_state.int_stack.pop() {
         let corr_index = i32::max(
-            i32::min((push_state.float_stack.size() as i32) - 1, index),
+            i32::min((push_state.float_stack.size() as i32) - 1, index.to_i32().unwrap_or(0)),
             0,
         ) as usize;
-        if let Some(deep_item) = push_state.float_stack.copy(corr_index as usize) {
+        if let Some(deep_item) = push_state.float_stack.copy(corr_index) {
             push_state.float_stack.push(deep_item);
         }
     }
@@ -295,7 +346,7 @@ mod tests {
         test_state.float_stack.push(-13.4);
         test_state.float_stack.push(1.0);
         float_modulus(&mut test_state, &icache());
-        assert!(f32::abs(test_state.float_stack.pop().unwrap() + 0.4) < 0.001f32);
+        assert!(f64::abs(test_state.float_stack.pop().unwrap() + 0.4) < 0.001f64);
     }
 
     #[test]
@@ -304,7 +355,7 @@ mod tests {
         test_state.float_stack.push(-0.4);
         test_state.float_stack.push(1.0);
         float_mult(&mut test_state, &icache());
-        assert!(f32::abs(test_state.float_stack.pop().unwrap() + 0.4) < 0.001f32);
+        assert!(f64::abs(test_state.float_stack.pop().unwrap() + 0.4) < 0.001f64);
     }
 
     #[test]
@@ -313,7 +364,7 @@ mod tests {
         test_state.float_stack.push(-0.4);
         test_state.float_stack.push(0.4);
         float_add(&mut test_state, &icache());
-        assert!(f32::abs(test_state.float_stack.pop().unwrap()) < 0.001f32);
+        assert!(f64::abs(test_state.float_stack.pop().unwrap()) < 0.001f64);
     }
 
     #[test]
@@ -322,7 +373,7 @@ mod tests {
         test_state.float_stack.push(0.4);
         test_state.float_stack.push(1.0);
         float_subtract(&mut test_state, &icache());
-        assert!(f32::abs(test_state.float_stack.pop().unwrap() + 0.6) < 0.001f32);
+        assert!(f64::abs(test_state.float_stack.pop().unwrap() + 0.6) < 0.001f64);
     }
 
     #[test]
@@ -331,7 +382,7 @@ mod tests {
         test_state.float_stack.push(0.4);
         test_state.float_stack.push(1.0);
         float_divide(&mut test_state, &icache());
-        assert!(f32::abs(test_state.float_stack.pop().unwrap() - 0.4) < 0.001f32);
+        assert!(f64::abs(test_state.float_stack.pop().unwrap() - 0.4) < 0.001f64);
     }
 
     #[test]
@@ -364,9 +415,9 @@ mod tests {
     #[test]
     fn float_cosine_pushes_result() {
         let mut test_state = PushState::new();
-        test_state.float_stack.push(std::f32::consts::PI / 2.0);
+        test_state.float_stack.push(std::f64::consts::PI / 2.0);
         float_cosine(&mut test_state, &icache());
-        assert!(f32::abs(test_state.float_stack.pop().unwrap()) < 0.001f32);
+        assert!(f64::abs(test_state.float_stack.pop().unwrap()) < 0.001f64);
     }
 
     #[test]
@@ -408,7 +459,7 @@ mod tests {
     #[test]
     fn float_from_integer_pushes_one_if_true() {
         let mut test_state = PushState::new();
-        test_state.int_stack.push(1);
+        test_state.int_stack.push(BigInt::from(1));
         float_from_integer(&mut test_state, &icache());
         assert_eq!(test_state.float_stack.to_string(), "1.0");
     }
@@ -466,7 +517,7 @@ mod tests {
         test_state.float_stack.push(2.0);
         test_state.float_stack.push(1.0);
         assert_eq!(test_state.float_stack.to_string(), "1.0 2.0 3.0 4.0");
-        test_state.int_stack.push(2);
+        test_state.int_stack.push(BigInt::from(2));
         float_shove(&mut test_state, &icache());
         assert_eq!(test_state.float_stack.to_string(), "2.0 3.0 1.0 4.0");
     }
@@ -474,9 +525,9 @@ mod tests {
     #[test]
     fn float_sine_pushes_result() {
         let mut test_state = PushState::new();
-        test_state.float_stack.push(std::f32::consts::PI);
+        test_state.float_stack.push(std::f64::consts::PI);
         float_sine(&mut test_state, &icache());
-        assert!(f32::abs(test_state.float_stack.pop().unwrap()) < 0.001f32);
+        assert!(f64::abs(test_state.float_stack.pop().unwrap()) < 0.001f64);
     }
 
     #[test]
@@ -503,9 +554,9 @@ mod tests {
     #[test]
     fn float_tan_pushes_result() {
         let mut test_state = PushState::new();
-        test_state.float_stack.push(std::f32::consts::PI);
+        test_state.float_stack.push(std::f64::consts::PI);
         float_tan(&mut test_state, &icache());
-        assert!(f32::abs(test_state.float_stack.pop().unwrap()) < 0.001f32);
+        assert!(f64::abs(test_state.float_stack.pop().unwrap()) < 0.001f64);
     }
 
     #[test]
@@ -520,7 +571,7 @@ mod tests {
             test_state.float_stack.to_string(),
             "1.0 2.0 3.0 4.0 5.0"
         );
-        test_state.int_stack.push(3);
+        test_state.int_stack.push(BigInt::from(3));
         float_yank(&mut test_state, &icache());
         assert_eq!(
             test_state.float_stack.to_string(),
@@ -540,11 +591,104 @@ mod tests {
             test_state.float_stack.to_string(),
             "1.0 2.0 3.0 4.0 5.0"
         );
-        test_state.int_stack.push(3);
+        test_state.int_stack.push(BigInt::from(3));
         float_yank_dup(&mut test_state, &icache());
         assert_eq!(
             test_state.float_stack.to_string(),
             "4.0 1.0 2.0 3.0 4.0 5.0"
         );
+    }
+    
+    #[test]
+    fn float_exp_pushes_exponential() {
+        let mut test_state = PushState::new();
+        // Test e^0 = 1
+        test_state.float_stack.push(0.0);
+        float_exp(&mut test_state, &icache());
+        assert!((test_state.float_stack.pop().unwrap() - 1.0).abs() < 0.0001);
+        
+        // Test e^1 = e
+        test_state.float_stack.push(1.0);
+        float_exp(&mut test_state, &icache());
+        assert!((test_state.float_stack.pop().unwrap() - std::f64::consts::E).abs() < 0.0001);
+        
+        // Test e^2
+        test_state.float_stack.push(2.0);
+        float_exp(&mut test_state, &icache());
+        let result = test_state.float_stack.pop().unwrap();
+        assert!((result - std::f64::consts::E.powi(2)).abs() < 0.0001);
+        
+        // Test negative exponent
+        test_state.float_stack.push(-1.0);
+        float_exp(&mut test_state, &icache());
+        assert!((test_state.float_stack.pop().unwrap() - (1.0 / std::f64::consts::E)).abs() < 0.0001);
+    }
+    
+    #[test]
+    fn float_over_copies_second_item() {
+        let mut test_state = PushState::new();
+        test_state.float_stack.push(1.0);
+        test_state.float_stack.push(2.0);
+        test_state.float_stack.push(3.0);
+        assert_eq!(test_state.float_stack.to_string(), "3.0 2.0 1.0");
+        
+        float_over(&mut test_state, &icache());
+        assert_eq!(test_state.float_stack.to_string(), "2.0 3.0 2.0 1.0");
+        
+        // Test with only one element
+        let mut test_state = PushState::new();
+        test_state.float_stack.push(5.0);
+        float_over(&mut test_state, &icache());
+        assert_eq!(test_state.float_stack.to_string(), "5.0");
+    }
+    
+    #[test]
+    fn float_drop_removes_top() {
+        let mut test_state = PushState::new();
+        test_state.float_stack.push(1.0);
+        test_state.float_stack.push(2.0);
+        test_state.float_stack.push(3.0);
+        
+        float_drop(&mut test_state, &icache());
+        assert_eq!(test_state.float_stack.to_string(), "2.0 1.0");
+        
+        // Test with empty stack
+        let mut test_state = PushState::new();
+        float_drop(&mut test_state, &icache());
+        assert_eq!(test_state.float_stack.to_string(), "");
+    }
+    
+    #[test]
+    fn float_nip_removes_second() {
+        let mut test_state = PushState::new();
+        test_state.float_stack.push(1.0);
+        test_state.float_stack.push(2.0);
+        test_state.float_stack.push(3.0);
+        
+        float_nip(&mut test_state, &icache());
+        assert_eq!(test_state.float_stack.to_string(), "3.0 1.0");
+        
+        // Test with only one element
+        let mut test_state = PushState::new();
+        test_state.float_stack.push(5.0);
+        float_nip(&mut test_state, &icache());
+        assert_eq!(test_state.float_stack.to_string(), "5.0");
+    }
+    
+    #[test]
+    fn float_tuck_inserts_copy() {
+        let mut test_state = PushState::new();
+        test_state.float_stack.push(1.0);
+        test_state.float_stack.push(2.0);
+        test_state.float_stack.push(3.0);
+        
+        float_tuck(&mut test_state, &icache());
+        assert_eq!(test_state.float_stack.to_string(), "3.0 2.0 3.0 1.0");
+        
+        // Test with only one element
+        let mut test_state = PushState::new();
+        test_state.float_stack.push(5.0);
+        float_tuck(&mut test_state, &icache());
+        assert_eq!(test_state.float_stack.to_string(), "5.0");
     }
 }

@@ -1,4 +1,5 @@
 use std::fmt;
+use num_bigint::BigInt;
 
 #[derive(Clone, Debug)]
 pub struct PushStack<T> {
@@ -9,7 +10,7 @@ pub trait PushPrint {
     fn to_pstring(&self) -> String; 
 }
 
-impl PushPrint for f32 {
+impl PushPrint for f64 {
     fn to_pstring(&self) -> String {
         format!("{:.1}", self)
     }
@@ -30,6 +31,12 @@ impl PushPrint for String {
 impl PushPrint for bool {
    fn to_pstring(&self) -> String {
        format!("{}", self.to_string().to_uppercase())
+   }
+}
+
+impl PushPrint for BigInt {
+   fn to_pstring(&self) -> String {
+       self.to_string()
    }
 }
 
@@ -142,6 +149,11 @@ where
         } else {
             None
         }
+    }
+
+    /// Returns a vector of the stack elements in order (bottom to top)
+    pub fn to_vec(&self) -> Vec<T> {
+        self.elements.clone()
     }
 
     /// Pushes element to the top of the stack.
